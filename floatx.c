@@ -1,33 +1,98 @@
 #include "floatx.h"
 #include <assert.h>
 #include <limits.h> // for CHAR_BIT - number of bits per byte
-#include <math.h> // for isinf and isnan
+#include <math.h>	// for isinf and isnan
 #include "bitFields.h"
 
-floatx doubleToFloatx(double val,int totBits,int expBits) {
+floatx doubleToFloatx(double val, int totBits, int expBits)
+{
+	assert(totBits <= 64 && totBits >= 3);
+	assert(expBits >= 1 && expBits <= (totBits - 2));
 
-/*-----------------------------------------------------------------------------------------------
-	From the README: 	At a high level, doing the conversion requires several manipulations:
-	1. Extracting the sign bit from the double value, and inserting it into the floatx value at
-		the correct position.
-	2. Extract the biased exponent from the double value.
-			Check to see if the double value is sub-normal.
-			Check to make sure the floatx exponent won't overflow or underflow.
-			                If so, handle as a special case.
-			If not, rebias the exponent using the floatx bias (which depends on the number of exponent bits)
-			and write the result to the correct location in the floatx result.
-	3. Extract the fraction bits from the double value.
-			Determine how many bits are available for the fraction in the floatx value,
-			and truncate or extend the original value,
-			and write the resulting bits to the floatx result.
-	4. Handle special cases, such as infinity, or not-a-number.
-	5. Handle the cases where the floatx value is subnormal.
-	                Adjust the fraction bits as needed.
-	6. Return the floatx result.
-----------------------------------------------------------------------------------------------------*/
+	union
+	{
+		double d;
+		unsigned long bits;
+	} converter;
 
-	// First, make some assertions to ensure the totBits and expBits parameters are OK
-	// Then, implement the algorithm
+	int fracBits = totBits - expBits - 1;
+	int floatxBias = (1 << (expBits - 1)) - 1; // bias = (2^(expBits - 1)) - 1
 
-	return 0; // Remove this when you are done.
+	// extract bits from val (double)
+	converter.d = val;
+	int sign = (converter.bits >> 63) & 1;
+	int exp = (converter.bits >> 52) & 0x7ff;
+	unsigned long frac = converter.bits & ((1ULL << 52) - 1);
+
+	unsigned long res = 0;
+
+	// handle special cases
+	if (isnan(val))
+	{
+		setBitFld(fracBits, expBits, (1 << expBits) - 1, &res);
+		setBitFld(0, fracBits, 1ULL << (fracBits - 1), &res);
+		setBit(totBits - 1, sign, &res);
+		return res;
+	}
+
+	if (isinf(val))
+	{
+		setBitFld(fracBits, expBits, (1 << expBits) - 1, &res);
+		setBitFld(0, fracBits, 0, &res);
+		setBit(totBits - 1, sign, &res);
+		return res;
+	}
+
+	if (val == 0.0)
+	{
+		setBitFld(0, fracBits, 0, &res);
+		setBitFld(fracBits, expBits, 0, &res);
+		setBit(totBits - 1, sign, &res);
+		return res;
+	}
+
+	// rebias exp from double to floatx
+	int unbiasedExp = exp - 1023;
+	int newExp = unbiasedExp + floatxBias;
+
+	unsigned long fracField;
+
+	// check for overflow
+	if (newExp >= (1 << expBits) - 1)
+	{
+		setBitFld(fracBits, expBits, (1 << expBits) - 1, &res);
+		setBitFld(0, fracBits, 0, &res);
+		setBit(totBits - 1, sign, &res);
+		return res;
+	}
+
+	// check for underflow
+	if (newExp <= 0)
+	{
+		if (newExp < -fracBits)
+		{
+			setBitFld(0, fracBits, 0, &res);
+			setBitFld(fracBits, expBits, 0, &res);
+			setBit(totBits - 1, sign, &res);
+			return res;
+		}
+		// shift frac right to make subnormal
+		int shift = 1 - newExp;
+		unsigned long mant = (1ULL << 52) | frac;
+		fracField = mant >> (52 - fracBits + shift);
+		setBitFld(fracBits, expBits, 0, &res); // exp = 0 (subnormal)
+	}
+	else
+	{
+		// normalized
+		fracField = frac >> (52 - fracBits);
+		setBitFld(fracBits, expBits, newExp, &res);
+	}
+
+	// frac field
+	setBitFld(0, fracBits, fracField, &res);
+	// sign bit
+	setBit(totBits - 1, sign, &res);
+
+	return res;
 }
